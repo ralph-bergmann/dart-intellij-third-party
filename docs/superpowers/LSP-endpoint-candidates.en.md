@@ -4,6 +4,11 @@
 maintainers' migration planning. **Deliberately no issues filed yet** for the new candidates; rows from tables B–D
 become issues (or not).
 
+**Status update 2026-12-18 (rename only, nothing else re-checked):**
+
+- **Rename (#407):** PR #765 merged 2026-12-17 (helin24), #407 closed. It uses the platform's `LspRenameHandler`
+  instead of the planned `RenamePsiElementProcessor`. #717 / #718 are still open.
+
 **Status update 2026-10-07 (GitHub re-checked):**
 
 - **Merged since the last update:** #693 document highlight out of experimental mode, #695 file content sync before
@@ -74,6 +79,7 @@ Sources (all verified on 2026-08-19):
 | Find Usages (`findReferences`) | `textDocument/references` | ✅ merged (PR #623, ranbeuer); fixes #396 |
 | Completion | `textDocument/completion` + `completionItem/resolve` | ✅ merged 2026-10-05 (PR #624, juan-mora-google; #399); SDK gate 3.14.0-226.0.dev |
 | Structure view | `textDocument/documentSymbol` | ✅ merged 2026-10-05 (PR #673, ranbeuer; #633); outline / file structure → PR #711 (draft) |
+| Rename | `textDocument/prepareRename` + `rename` | ✅ merged 2026-12-17 (PR #765, ours; #407); experimental flag + SDK gate 3.14.0-252.0.dev. Platform `LspRenameHandler`, patched for caret/selection (IJPL-265033) and the input dialog (IJPL-265035); modal *Rename Anyway* prompt. `renameFilesWithClasses` → #717, `updateImportsOnRename` → #718 |
 
 ## B. Candidates WITHOUT a legacy path → global, no gating (least review friction)
 
@@ -97,7 +103,7 @@ Sources (all verified on 2026-08-19):
 | ~~Find Usages (`findReferences`)~~                               | `textDocument/references`                                    | ✅     | #396  | `search.findElementReferences`                  | **Taken → table A:** PR #623 (ranbeuer) since 2026-08-21. Our verification: LSP + PSI targets both land in the "Choose target" popup                                                                                                                                   |
 | Call/type hierarchy (`callHierarchy`, `typeHierarchy`) | 6 methods (`prepare…`, `sub/supertypes`, `in/outgoingCalls`) | ✅ | #403 | `search.getTypeHierarchy` (21 files) | ✅ merged (PR #627) |
 | Go to Implementation (⌘⌥B)                                       | `textDocument/implementation`                                | ✅     | #404  | `DefinitionsScopedSearch`                       | **The JB client has NO customizer for this** (only `LspDynamicCapabilities` bookkeeping) → client work needed (patch the vendored code, workflow #452)                                                                                                                 |
-| Rename (`rename`) | `prepareRename`, `rename` | ✅ | #407 | `edit.getRefactoring` RENAME | Shared with LoL since dart-lang/sdk@3e33bc81443 (3.14.0-252.0.dev). **Ours: go from helin (2026-10-06), next after #719:** keep IntelliJ's rename UI (in-place vs. dialog per the IDE setting), swap only the backend via a `RenamePsiElementProcessor` (must coexist with #638's `DartLspRenamePsiElementProcessor` for files); local variables over LSP too; modal *Rename Anyway* prompt in the same PR; rename tricks implemented, then decided; `renameFilesWithClasses` → #717, `updateImportsOnRename` → #718 |
+| ~~Rename (`rename`)~~ | `prepareRename`, `rename` | ✅ | #407 | `edit.getRefactoring` RENAME | **Taken → table A:** merged 2026-12-17 (PR #765) |
 | ~~Completion (`completion`)~~ | `completion`, `completionItem/resolve` | ✅ | #399 | `completion.getSuggestions2` + a lot of ranking | **Taken → table A:** merged 2026-10-05 (PR #624) |
 | Syntax highlighting (`semanticTokens`) | `semanticTokens/full`, `/range` | ✅ | #401 | `analysis.highlights` subscription | PR #640 (juan-mora-google) open; shared with LoL since `90b1c38b10f`; performance-relevant |
 | Extend/shrink selection (`selectionRange`) | `textDocument/selectionRange` | ✅ | — | `DartWordSelectionHandler` + PSI (works today) | **Merge** the handlers (the platform collects all `ExtendWordSelectionHandler`s) → gating via `shouldAskServerForSelectionRange`; the win = new syntax the IntelliJ grammar doesn't know yet. Shared with LoL since `3e33bc81443` |
