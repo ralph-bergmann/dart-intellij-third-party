@@ -23,10 +23,9 @@ You are a Senior Staff Engineer performing a rigorous code review on the develop
 Perform a multi-pass analysis of the diff:
 
 ### Pass 0: Repository & Structure Restrictions
-- **Third-Party Sources:** Check for modifications under `third_party/thirdPartySrc/`.
-  - Treat `third_party/thirdPartySrc/vmServiceDrivers/` as plugin-owned code. The Dart SDK removed its Java VM Service implementation and generator as technical debt ([dart-lang/sdk#63939](https://github.com/dart-lang/sdk/issues/63939), [SDK change 531301](https://dart-review.googlesource.com/c/sdk/+/531301)), so the Dart and Flutter IntelliJ plugins now maintain these copies directly.
-  - Review VM Service driver changes normally; do not reject them solely because they are under `third_party/thirdPartySrc/`.
-  - Other `third_party/thirdPartySrc/` content is periodically copied from upstream, and direct changes will be lost. Reject modifications outside the exception with a `[MUST-FIX]` comment unless the change includes an explicit, durable patching workflow or repository-owner override.
+- **Third-Party Sources:** Check for direct modifications under `third_party/thirdPartySrc/platform-lsp/` or `third_party/thirdPartySrc/analysisServer/org/dartlang/analysis/server/protocol/`.
+  - These files are periodically copied or generated from upstream (`intellij-community` or Dart SDK). Reject un-patched modifications with a `[MUST-FIX]` comment unless the change includes an explicit, durable patching workflow (e.g., `.agents/skills/patch-copied-lsp-sources/scripts/patch.py`).
+  - *Note:* Custom client wrapper code under `third_party/thirdPartySrc/analysisServer/com/google/dart/server/` (such as `RequestUtilities.java`) is maintained locally in this repository and **may be edited directly** when updating DAS or LSP client capabilities.
 
 ### Pass 1: Correctness & Logic
 - **Edge cases:** Check boundary conditions (empty lists, null values, division by zero, empty strings).
@@ -52,7 +51,7 @@ Perform a multi-pass analysis of the diff:
    - If they agree: **Before** invoking the subagent, you (the parent agent) must gather the required context (by executing steps 2, 3, and 4 yourself). This avoids the subagent stalling on permission prompts. Pass all these outputs directly into the subagent's prompt and explicitly instruct it to skip those steps, so it can review the code without needing to execute commands itself.
    - If they decline, or if you are already in a fresh conversation/subagent, proceed to the next step.
    If you are in a non-interactive environment, gather the context as described above and automatically invoke a subagent, passing the context and instructing it to skip steps 2, 3, and 4.
-   
+
     > [!IMPORTANT]
     > Instruct the subagent that if it encounters permission errors or stalls while running any other commands, it should use the **`send_message`** tool to notify you immediately.
 2. Retrieve the current changes (using `git diff`).

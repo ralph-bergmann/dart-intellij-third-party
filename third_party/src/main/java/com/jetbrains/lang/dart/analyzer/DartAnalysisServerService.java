@@ -6,19 +6,15 @@ import com.google.common.collect.EvictingQueue;
 import com.google.common.util.concurrent.Uninterruptibles;
 import com.google.dart.server.AnalysisServerListener;
 import com.google.dart.server.AnalysisServerListenerAdapter;
-import com.google.dart.server.CreateContextConsumer;
 import com.google.dart.server.DartLspTextDocumentContentConsumer;
 import com.google.dart.server.ExtendedRequestErrorCode;
 import com.google.dart.server.FindElementReferencesConsumer;
 import com.google.dart.server.FormatConsumer;
 import com.google.dart.server.GetAssistsConsumer;
 import com.google.dart.server.GetFixesConsumer;
-import com.google.dart.server.GetHoverConsumer;
 import com.google.dart.server.GetImportedElementsConsumer;
-import com.google.dart.server.GetNavigationConsumer;
 import com.google.dart.server.GetPostfixCompletionConsumer;
 import com.google.dart.server.GetRefactoringConsumer;
-import com.google.dart.server.GetRuntimeCompletionConsumer;
 import com.google.dart.server.GetServerPortConsumer;
 import com.google.dart.server.GetStatementCompletionConsumer;
 import com.google.dart.server.GetSuggestionDetailsConsumer;
@@ -28,18 +24,21 @@ import com.google.dart.server.GetSuggestionsConsumer2;
 import com.google.dart.server.GetTypeHierarchyConsumer;
 import com.google.dart.server.ImportElementsConsumer;
 import com.google.dart.server.ListPostfixCompletionTemplatesConsumer;
-import com.google.dart.server.MapUriConsumer;
 import com.google.dart.server.OrganizeDirectivesConsumer;
 import com.google.dart.server.RequestListener;
 import com.google.dart.server.ResponseListener;
 import com.google.dart.server.SortMembersConsumer;
+import com.google.dart.server.JsonConsumer;
 import com.google.dart.server.generated.AnalysisServer;
 import com.google.dart.server.internal.remote.DebugPrintStream;
 import com.google.dart.server.internal.remote.RemoteAnalysisServerImpl;
 import com.google.dart.server.internal.remote.StdioServerSocket;
 import com.google.dart.server.utilities.logging.Logging;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.intellij.codeInsight.CodeInsightSettings;
+import com.intellij.codeInsight.daemon.DaemonCodeAnalyzer;
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.ApplicationInfo;
 import com.intellij.openapi.application.ApplicationManager;
@@ -95,9 +94,11 @@ import com.jetbrains.lang.dart.ide.actions.DartPubActionBase;
 import com.jetbrains.lang.dart.ide.completion.DartCompletionTimerExtension;
 import com.jetbrains.lang.dart.ide.errorTreeView.DartProblemsView;
 import com.jetbrains.lang.dart.ide.template.postfix.DartPostfixTemplateProvider;
-import com.jetbrains.lang.dart.ide.toolingDaemon.DartToolingDaemonService;
 import com.jetbrains.lang.dart.logging.PluginLogger;
 import com.jetbrains.lang.dart.lsp.DartBridgeLspServerManager;
+import com.jetbrains.lang.dart.lsp.DartLspClosingLabel;
+import com.jetbrains.lang.dart.lsp.DartLspClosingLabelsService;
+import com.jetbrains.lang.dart.lsp.DartLspConfigurationSync;
 import com.jetbrains.lang.dart.sdk.DartConfigurable;
 import com.jetbrains.lang.dart.sdk.DartSdk;
 import com.jetbrains.lang.dart.sdk.DartSdkUpdateChecker;
@@ -120,7 +121,6 @@ import org.dartlang.analysis.server.protocol.CompletionService;
 import org.dartlang.analysis.server.protocol.CompletionSuggestion;
 import org.dartlang.analysis.server.protocol.Element;
 import org.dartlang.analysis.server.protocol.HighlightRegion;
-import org.dartlang.analysis.server.protocol.HoverInformation;
 import org.dartlang.analysis.server.protocol.ImplementedClass;
 import org.dartlang.analysis.server.protocol.ImplementedMember;
 import org.dartlang.analysis.server.protocol.ImportedElements;
@@ -135,18 +135,20 @@ import org.dartlang.analysis.server.protocol.RefactoringOptions;
 import org.dartlang.analysis.server.protocol.RemoveContentOverlay;
 import org.dartlang.analysis.server.protocol.RequestError;
 import org.dartlang.analysis.server.protocol.RequestErrorCode;
-import org.dartlang.analysis.server.protocol.RuntimeCompletionExpression;
-import org.dartlang.analysis.server.protocol.RuntimeCompletionVariable;
 import org.dartlang.analysis.server.protocol.SearchResult;
 import org.dartlang.analysis.server.protocol.ServerService;
 import org.dartlang.analysis.server.protocol.SourceChange;
 import org.dartlang.analysis.server.protocol.SourceEdit;
 import org.dartlang.analysis.server.protocol.SourceFileEdit;
 import org.dartlang.analysis.server.protocol.TypeHierarchyItem;
+import org.eclipse.lsp4j.Position;
+import org.eclipse.lsp4j.Range;
+import org.eclipse.lsp4j.SemanticTokensLegend;
 import org.jetbrains.annotations.Contract;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.TestOnly;
 
 import java.io.File;
 import java.net.URI;
@@ -162,8 +164,10 @@ import java.util.Map;
 import java.util.MissingResourceException;
 import java.util.Queue;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 public final class DartAnalysisServerService implements Disposable {
   public static final String MIN_SDK_VERSION = "2.12";
@@ -181,6 +185,28 @@ public final class DartAnalysisServerService implements Disposable {
   public static final String MIN_FILE_URI_SDK_VERSION = "3.4.0";
   private static final String MIN_WORKSPACE_APPLY_EDITS_SDK_VERSION = "3.8";
   public static final String MIN_LSP_NAVIGATION_SDK_VERSION = "3.14.0-65.0.dev";
+  public static final String MIN_LSP_PUBLISH_DIAGNOSTICS_SDK_VERSION = "3.14.0-137.0.dev";
+  public static final String MIN_LSP_REFERENCES_SDK_VERSION = "3.14.0-65.0.dev";
+  public static final String MIN_LSP_INLAY_HINTS_SDK_VERSION = "3.14.0-139.0.dev";
+  public static final String MIN_LSP_CLOSING_LABELS_SDK_VERSION = "3.14.0-219.0.dev";
+  public static final String MIN_LSP_COMPLETION_SDK_VERSION = "3.14.0-226.0.dev";
+  // textDocument/prepareRename and textDocument/rename are available over LSP-over-Legacy since dart-lang/sdk@3e33bc81443
+  // (no protocol version bump).
+  public static final String MIN_LSP_RENAME_SDK_VERSION = "3.14.0-252.0.dev";
+  // The first Dart SDK with dart-lang/sdk@6700ccc4316 (Analysis Server API 1.41.0), which accepts
+  // `workspace/didChangeConfiguration` from the client as an `lsp.notification`. An older server
+  // logs that notification as an error, so it must not be sent at all.
+  public static final String MIN_LSP_INLAY_HINTS_CONFIGURATION_SDK_VERSION = "3.14.0-258.0.dev";
+  // Although textDocument/codeAction was added in 3.9.0-122.0.dev, we match
+  // MIN_LSP_PUBLISH_DIAGNOSTICS_SDK_VERSION because LSP quick fixes in the JetBrains LSP client
+  // depend on publishDiagnostics notifications.
+  public static final String MIN_LSP_CODE_ACTIONS_SDK_VERSION = MIN_LSP_PUBLISH_DIAGNOSTICS_SDK_VERSION;
+  // The first Dart SDK with dart-lang/sdk@d31d8fa0721 (Analysis Server API 1.43.0), which returns
+  // semanticTokensProvider in server.setClientCapabilities response for LSP-over-Legacy clients.
+  public static final String MIN_LSP_HIGHLIGHTING_SDK_VERSION = "3.15.0-67.0.dev";
+  // The first Dart SDK with dart-lang/sdk@3e33bc81443c, which enables dart/reanalyze for
+  // LSP-over-Legacy clients.
+  public static final String MIN_LSP_REANALYZE_SDK_VERSION = "3.14.0-252.0.dev";
 
   private static final long UPDATE_FILES_TIMEOUT = 300;
 
@@ -189,8 +215,6 @@ public final class DartAnalysisServerService implements Disposable {
   private static final long EDIT_FORMAT_TIMEOUT = TimeUnit.SECONDS.toMillis(3);
   private static final long EDIT_ORGANIZE_DIRECTIVES_TIMEOUT = TimeUnit.MILLISECONDS.toMillis(300);
   private static final long EDIT_SORT_MEMBERS_TIMEOUT = TimeUnit.SECONDS.toMillis(3);
-  private static final long GET_HOVER_TIMEOUT = TimeUnit.SECONDS.toMillis(1);
-  private static final long GET_NAVIGATION_TIMEOUT = TimeUnit.SECONDS.toMillis(1);
   private static final long GET_ASSISTS_TIMEOUT_EDT = TimeUnit.MILLISECONDS.toMillis(100);
   private static final long GET_ASSISTS_TIMEOUT = TimeUnit.MILLISECONDS.toMillis(1000);
   private static final long GET_FIXES_TIMEOUT_EDT = TimeUnit.MILLISECONDS.toMillis(100);
@@ -204,8 +228,6 @@ public final class DartAnalysisServerService implements Disposable {
   private static final long GET_SUGGESTION_DETAILS2_TIMEOUT = TimeUnit.MILLISECONDS.toMillis(100);
   private static final long FIND_ELEMENT_REFERENCES_TIMEOUT = TimeUnit.SECONDS.toMillis(1);
   private static final long GET_TYPE_HIERARCHY_TIMEOUT = TimeUnit.SECONDS.toMillis(10);
-  private static final long EXECUTION_CREATE_CONTEXT_TIMEOUT = TimeUnit.SECONDS.toMillis(1);
-  private static final long EXECUTION_MAP_URI_TIMEOUT = TimeUnit.SECONDS.toMillis(1);
   private static final long ANALYSIS_IN_TESTS_TIMEOUT = TimeUnit.SECONDS.toMillis(10);
   private static final long LSP_MESSAGE_TEXT_DOCUMENT_CONTENT_TIMEOUT = TimeUnit.SECONDS.toMillis(50);
   private static final long TESTS_TIMEOUT_COEFF = 10;
@@ -226,8 +248,14 @@ public final class DartAnalysisServerService implements Disposable {
   private @Nullable StdioServerSocket myServerSocket;
 
   private @NotNull String myServerVersion = "";
-  private @NotNull String mySdkVersion = "";
+  // Written when the server starts or stops, read from the thread that computes the inlay hints,
+  // see DartLspConfigurationSync.
+  private volatile @NotNull String mySdkVersion = "";
   private @Nullable String mySdkHome;
+  private volatile @Nullable SemanticTokensLegend mySemanticTokensLegend;
+  private volatile boolean mySemanticTokensAdvertised = false;
+  private final AtomicReference<CompletableFuture<SemanticTokensLegend>> mySemanticTokensLegendFuture =
+    new AtomicReference<>(new CompletableFuture<>());
 
   private final DartServerRootsHandler myRootsHandler;
   private final Map<String, Long> myFilePathWithOverlaidContentToTimestamp = Collections.synchronizedMap(new HashMap<>());
@@ -249,12 +277,7 @@ public final class DartAnalysisServerService implements Disposable {
 
   private boolean myHaveShownInitialProgress;
   private boolean mySentAnalysisBusy;
-  private @Nullable String myDtdUri;
 
-  // files with red squiggles in Project View. This field is also used as a lock to access these 3 collections
-  private final @NotNull Set<String> myFilePathsWithErrors = new HashSet<>();
-  // how many files with errors are in this folder (recursively)
-  private final @NotNull Object2IntMap<String> myFolderPathsWithErrors = new Object2IntOpenHashMap<>();
   // errors hash is tracked to optimize error notification listener: do not handle equal notifications more than once
   private final @NotNull Object2IntMap<String> myFilePathToErrorsHash = new Object2IntOpenHashMap<>();
 
@@ -290,49 +313,7 @@ public final class DartAnalysisServerService implements Disposable {
 
     @Override
     public void computedErrors(@NotNull String filePathOrUri, @NotNull List<AnalysisError> errors) {
-      DartFileInfo fileInfo = DartFileInfoKt.getDartFileInfo(myProject, filePathOrUri);
-
-      final ProgressIndicator indicator = myProgressIndicator;
-      if (indicator != null && fileInfo instanceof DartLocalFileInfo localFileInfo) {
-        String fileName = PathUtil.getFileName(localFileInfo.getFilePath());
-        indicator.setText(DartBundle.message("dart.analysis.progress.with.file", fileName));
-      }
-
-      final List<AnalysisError> errorsWithoutTodo = errors.isEmpty() ? Collections.emptyList() : new ArrayList<>(errors.size());
-      boolean hasSevereProblems = false;
-
-      for (AnalysisError error : errors) {
-        if (AnalysisErrorSeverity.ERROR.equals(error.getSeverity())) {
-          hasSevereProblems = true;
-        }
-        if (!AnalysisErrorType.TODO.equals(error.getType())) {
-          errorsWithoutTodo.add(error);
-        }
-      }
-
-      int newHash = errorsWithoutTodo.isEmpty() ? 0 : ensureNotZero(errorsWithoutTodo.hashCode());
-
-      if (fileInfo instanceof DartLocalFileInfo localFileInfo) {
-        int oldHash;
-        synchronized (myFilePathsWithErrors) {
-          // TObjectIntHashMap returns 0 if there's no such entry, it's equivalent to empty error set for this file
-          oldHash = myFilePathToErrorsHash.getInt(localFileInfo.getFilePath());
-        }
-
-        // do nothing if errors are the same as were already handled previously
-        if (oldHash == newHash && myServerData.isErrorInfoUpToDate(localFileInfo)) return;
-      }
-
-      boolean restartHighlighting =
-        fileInfo instanceof DartLocalFileInfo localFileInfo && myVisibleFileUris.contains(getLocalFileUri(localFileInfo.getFilePath()))
-        ||
-        fileInfo instanceof DartNotLocalFileInfo notLocalFileInfo && myVisibleFileUris.contains(notLocalFileInfo.getFileUri());
-
-      if (myServerData.computedErrors(fileInfo, errorsWithoutTodo, restartHighlighting)) {
-        if (fileInfo instanceof DartLocalFileInfo localFileInfo) {
-          onErrorsUpdated(localFileInfo, errorsWithoutTodo, hasSevereProblems, newHash);
-        }
-      }
+      processComputedErrors(filePathOrUri, errors, true);
     }
 
     @Override
@@ -343,8 +324,7 @@ public final class DartAnalysisServerService implements Disposable {
 
     @Override
     public void computedClosingLabels(@NotNull String filePathOrUri, @NotNull List<ClosingLabel> labels) {
-      DartFileInfo fileInfo = DartFileInfoKt.getDartFileInfo(myProject, filePathOrUri);
-      myServerData.computedClosingLabels(fileInfo, labels);
+      DartAnalysisServerService.this.computedClosingLabels(filePathOrUri, labels);
     }
 
     @Override
@@ -381,7 +361,7 @@ public final class DartAnalysisServerService implements Disposable {
 
       for (DartFileInfo fileInfo : fileInfos) {
         if (fileInfo instanceof DartLocalFileInfo localFileInfo) {
-          onErrorsUpdated(localFileInfo, AnalysisError.EMPTY_LIST, false, 0);
+          onErrorsUpdated(localFileInfo, AnalysisError.EMPTY_LIST, 0);
         }
       }
     }
@@ -485,6 +465,41 @@ public final class DartAnalysisServerService implements Disposable {
     }
   };
 
+  @VisibleForTesting
+  public void computedClosingLabels(@NotNull String filePathOrUri, @NotNull List<ClosingLabel> labels) {
+    DartFileInfo fileInfo = DartFileInfoKt.getDartFileInfo(myProject, filePathOrUri);
+    myServerData.computedClosingLabels(fileInfo, labels);
+
+    // Backward-compatibility adapter for SDKs < 3.14.0-219.0.dev that emit legacy
+    // analysis.closingLabels instead of dart/textDocument/publishClosingLabels.
+    // Note: this method is invoked on the Analysis Server reader thread, which must never call
+    // runReadAction synchronously (otherwise it deadlocks if the EDT holds the write lock while
+    // awaiting an Analysis Server response, e.g. during MoveFileRefactoring).
+    boolean lspClosingLabelsEnabled = !mySdkVersion.isEmpty() &&
+                                      isDartSdkVersionSufficientForLspClosingLabels(mySdkVersion);
+    if (!lspClosingLabelsEnabled) {
+      VirtualFile file = fileInfo.findFile();
+      if (file == null && fileInfo instanceof DartLocalFileInfo localFileInfo) {
+        String path = FileUtil.toSystemIndependentName(localFileInfo.getFilePath());
+        file = VirtualFileManager.getInstance().findFileByUrl("temp://" + path);
+      }
+      if (file != null && file.isValid()) {
+        Document document = FileDocumentManager.getInstance().getCachedDocument(file);
+        if (document != null) {
+          List<DartServerData.DartClosingLabel> convertedLabels = myServerData.getClosingLabels(file);
+          CharSequence text = document.getImmutableCharSequence();
+          List<DartLspClosingLabel> lspLabels = convertedLabels.stream().map(label -> {
+            int endOffset = Math.min(label.getOffset() + label.getLength(), text.length());
+            int endLine = StringUtil.offsetToLineNumber(text, endOffset);
+            Position pos = new Position(endLine, 0);
+            return new DartLspClosingLabel(label.getLabel(), new Range(pos, pos));
+          }).toList();
+          DartLspClosingLabelsService.getInstance(myProject).updateClosingLabels(file, lspLabels);
+        }
+      }
+    }
+  }
+
   private static int ensureNotZero(int i) {
     return i == 0 ? Integer.MAX_VALUE : i;
   }
@@ -579,6 +594,141 @@ public final class DartAnalysisServerService implements Disposable {
     return StringUtil.compareVersionNumbers(sdkVersion, MIN_WORKSPACE_APPLY_EDITS_SDK_VERSION) >= 0;
   }
 
+  public static @NotNull JsonObject buildLspCapabilities(@NotNull String sdkVersion) {
+    return buildLspCapabilities(sdkVersion, false, false);
+  }
+
+  public static @NotNull JsonObject buildLspCapabilities(@NotNull String sdkVersion, boolean supportsLspDiagnostics) {
+    return buildLspCapabilities(sdkVersion, supportsLspDiagnostics, false, false);
+  }
+
+  public static @NotNull JsonObject buildLspCapabilities(@NotNull String sdkVersion,
+                                                         boolean supportsLspDiagnostics,
+                                                         boolean supportsLspClosingLabels) {
+    return buildLspCapabilities(sdkVersion, supportsLspDiagnostics, supportsLspClosingLabels, false);
+  }
+
+  public static @NotNull JsonObject buildLspCapabilities(@NotNull String sdkVersion,
+                                                         boolean supportsLspDiagnostics,
+                                                         boolean supportsLspClosingLabels,
+                                                         boolean supportsLspCodeActions) {
+    return buildLspCapabilities(sdkVersion, supportsLspDiagnostics, supportsLspClosingLabels, supportsLspCodeActions, false);
+  }
+
+  public static @NotNull JsonObject buildLspCapabilities(@NotNull String sdkVersion,
+                                                         boolean supportsLspDiagnostics,
+                                                         boolean supportsLspClosingLabels,
+                                                         boolean supportsLspCodeActions,
+                                                         boolean supportsLspConfiguration) {
+    JsonObject lspCapabilities = new JsonObject();
+
+    JsonObject workspace = new JsonObject();
+
+    if (supportsLspConfiguration) {
+      // Without this the server never asks for the `dart` configuration section, so the settings of
+      // Settings | Editor | Inlay Hints would never reach it. It is only advertised once the
+      // DartBridgeLspServer is connected to the LSP client, so workspace/configuration is handled
+      // through DartBridgeLspServer -> DartLspServerDescriptor.getWorkspaceConfiguration.
+      workspace.addProperty("configuration", true);
+    }
+
+    if (isDartSdkVersionSufficientForWorkspaceApplyEdits(sdkVersion)) {
+      workspace.addProperty("applyEdit", true);
+
+      JsonObject workspaceEdit = new JsonObject();
+      workspaceEdit.addProperty("documentChanges", true);
+      workspace.add("workspaceEdit", workspaceEdit);
+
+      JsonObject fileOperations = new JsonObject();
+      fileOperations.addProperty("willRename", true);
+      workspace.add("fileOperations", fileOperations);
+    }
+
+    if (workspace.size() > 0) {
+      lspCapabilities.add("workspace", workspace);
+    }
+
+    JsonObject textDocument = new JsonObject();
+
+    JsonObject documentSymbol = new JsonObject();
+    documentSymbol.addProperty("hierarchicalDocumentSymbolSupport", true);
+    textDocument.add("documentSymbol", documentSymbol);
+
+    JsonObject definition = new JsonObject();
+    definition.addProperty("linkSupport", true);
+    textDocument.add("definition", definition);
+
+    JsonObject typeDefinition = new JsonObject();
+    typeDefinition.addProperty("linkSupport", true);
+    textDocument.add("typeDefinition", typeDefinition);
+
+    if (supportsLspDiagnostics) {
+      JsonObject publishDiagnostics = new JsonObject();
+      publishDiagnostics.addProperty("relatedInformation", true);
+      publishDiagnostics.addProperty("codeDescriptionSupport", true);
+
+      JsonObject tagSupport = new JsonObject();
+      JsonArray valueSet = new JsonArray();
+      valueSet.add(1); // Unnecessary
+      valueSet.add(2); // Deprecated
+      tagSupport.add("valueSet", valueSet);
+      publishDiagnostics.add("tagSupport", tagSupport);
+
+      textDocument.add("publishDiagnostics", publishDiagnostics);
+    }
+
+    if (isDartSdkVersionSufficientForLspCompletion(sdkVersion)) {
+      JsonObject completion = new JsonObject();
+      JsonObject completionItem = new JsonObject();
+      completionItem.addProperty("snippetSupport", true);
+      completionItem.addProperty("labelDetailsSupport", true);
+      completionItem.addProperty("deprecatedSupport", true);
+      completionItem.addProperty("insertReplaceSupport", true);
+      completion.add("completionItem", completionItem);
+      textDocument.add("completion", completion);
+    }
+
+    if (isDartSdkVersionSufficientForLspRename(sdkVersion)) {
+      JsonObject rename = new JsonObject();
+      rename.addProperty("prepareSupport", true);
+      textDocument.add("rename", rename);
+    }
+
+    if (supportsLspClosingLabels) {
+      JsonObject experimental = lspCapabilities.has("experimental")
+                                ? lspCapabilities.getAsJsonObject("experimental")
+                                : new JsonObject();
+      experimental.add("closingLabels", new JsonObject());
+      lspCapabilities.add("experimental", experimental);
+    }
+
+    if (supportsLspCodeActions) {
+      JsonObject codeAction = new JsonObject();
+      JsonObject codeActionLiteralSupport = new JsonObject();
+      JsonObject codeActionKind = new JsonObject();
+      JsonArray valueSet = new JsonArray();
+      valueSet.add("");
+      valueSet.add("quickfix");
+      valueSet.add("refactor");
+      valueSet.add("refactor.extract");
+      valueSet.add("refactor.inline");
+      valueSet.add("refactor.rewrite");
+      valueSet.add("source");
+      valueSet.add("source.organizeImports");
+      codeActionKind.add("valueSet", valueSet);
+      codeActionLiteralSupport.add("codeActionKind", codeActionKind);
+      codeAction.add("codeActionLiteralSupport", codeActionLiteralSupport);
+
+      codeAction.addProperty("dataSupport", true);
+
+      textDocument.add("codeAction", codeAction);
+    }
+
+    lspCapabilities.add("textDocument", textDocument);
+
+    return lspCapabilities;
+  }
+
   public static boolean isDartSdkVersionSufficientForLspNavigation(@NotNull String sdkVersion) {
     return DartSdkUpdateChecker.compareDartSdkVersions(sdkVersion, MIN_LSP_NAVIGATION_SDK_VERSION) >= 0;
   }
@@ -589,6 +739,163 @@ public final class DartAnalysisServerService implements Disposable {
     }
     final DartSdk sdk = DartSdk.getDartSdk(project);
     return sdk != null && isDartSdkVersionSufficientForLspNavigation(sdk.getVersion());
+  }
+
+  public static boolean isLegacyNavigationNeeded(final @NotNull Project project) {
+    // Keep legacy navigation regions and DartResolver active until all legacy consumers are replaced:
+    // - DartInlineHandler still reads cached navigation regions until LSP code actions are enabled.
+    // - Platform in-place rename for local variables calls DartReferenceImpl.isReferenceTo -> resolve()
+    //   until LSP rename is enabled (DartServerRenameHandler steps aside for LocalSearchScope).
+    return !isLspNavigationEnabled(project) || !isLspCodeActionsEnabled(project) || !isLspRenameEnabled(project);
+  }
+
+  public static boolean isDartSdkVersionSufficientForLspCompletion(@NotNull String sdkVersion) {
+    return DartSdkUpdateChecker.compareDartSdkVersions(sdkVersion, MIN_LSP_COMPLETION_SDK_VERSION) >= 0;
+  }
+
+  public static boolean isLspCompletionEnabled(final @NotNull Project project) {
+    if (!DartConfigurable.isExperimentalLspFeaturesEnabled(project)) {
+      return false;
+    }
+    final DartSdk sdk = DartSdk.getDartSdk(project);
+    return sdk != null && isDartSdkVersionSufficientForLspCompletion(sdk.getVersion());
+  }
+
+  public static boolean isDartSdkVersionSufficientForLspRename(@NotNull String sdkVersion) {
+    return DartSdkUpdateChecker.compareDartSdkVersions(sdkVersion, MIN_LSP_RENAME_SDK_VERSION) >= 0;
+  }
+
+  public static boolean isLspRenameEnabled(final @NotNull Project project) {
+    if (!DartConfigurable.isExperimentalLspFeaturesEnabled(project)) {
+      return false;
+    }
+    final DartSdk sdk = DartSdk.getDartSdk(project);
+    return sdk != null && isDartSdkVersionSufficientForLspRename(sdk.getVersion());
+  }
+
+  public static boolean isDartSdkVersionSufficientForLspPublishDiagnostics(@NotNull String sdkVersion) {
+    return DartSdkUpdateChecker.compareDartSdkVersions(sdkVersion, MIN_LSP_PUBLISH_DIAGNOSTICS_SDK_VERSION) >= 0;
+  }
+
+  public static boolean isDartSdkVersionSufficientForLspReferences(@NotNull String sdkVersion) {
+    return DartSdkUpdateChecker.compareDartSdkVersions(sdkVersion, MIN_LSP_REFERENCES_SDK_VERSION) >= 0;
+  }
+
+  public static boolean isDartSdkVersionSufficientForLspClosingLabels(@NotNull String sdkVersion) {
+    return DartSdkUpdateChecker.compareDartSdkVersions(sdkVersion, MIN_LSP_CLOSING_LABELS_SDK_VERSION) >= 0;
+  }
+
+  public static boolean isLspPublishDiagnosticsEnabled(final @NotNull Project project) {
+    if (!DartConfigurable.isExperimentalLspFeaturesEnabled(project)) {
+      return false;
+    }
+    final DartSdk sdk = DartSdk.getDartSdk(project);
+    return sdk != null && isDartSdkVersionSufficientForLspPublishDiagnostics(sdk.getVersion());
+  }
+
+  public static boolean isDartSdkVersionSufficientForLspInlayHints(@NotNull String sdkVersion) {
+    return DartSdkUpdateChecker.compareDartSdkVersions(sdkVersion, MIN_LSP_INLAY_HINTS_SDK_VERSION) >= 0;
+  }
+
+  public static boolean isDartSdkVersionSufficientForLspInlayHintsConfiguration(@NotNull String sdkVersion) {
+    return DartSdkUpdateChecker.compareDartSdkVersions(sdkVersion, MIN_LSP_INLAY_HINTS_CONFIGURATION_SDK_VERSION) >= 0;
+  }
+
+  /**
+   * Whether the running server can be told that the configuration has changed, see
+   * {@link com.jetbrains.lang.dart.lsp.DartLspConfigurationSync}. Checks the SDK that the running
+   * server was started from, because that is the server the notification goes to.
+   */
+  public boolean isLspConfigurationNotificationSupported() {
+    return isDartSdkVersionSufficientForLspInlayHintsConfiguration(mySdkVersion);
+  }
+
+  public static boolean isLspInlayHintsEnabled(final @NotNull Project project) {
+    final DartSdk sdk = DartSdk.getDartSdk(project);
+    return sdk != null && isDartSdkVersionSufficientForLspInlayHints(sdk.getVersion());
+  }
+
+  public static boolean isLspReferencesEnabled(final @NotNull Project project) {
+    if (!DartConfigurable.isExperimentalLspFeaturesEnabled(project)) {
+      return false;
+    }
+    final DartSdk sdk = DartSdk.getDartSdk(project);
+    return sdk != null && isDartSdkVersionSufficientForLspReferences(sdk.getVersion());
+  }
+
+  public static boolean isLspClosingLabelsEnabled(final @NotNull Project project) {
+    final DartSdk sdk = DartSdk.getDartSdk(project);
+    return sdk != null && isDartSdkVersionSufficientForLspClosingLabels(sdk.getVersion());
+  }
+
+  public static boolean isDartSdkVersionSufficientForLspHighlighting(@NotNull String sdkVersion) {
+    return DartSdkUpdateChecker.compareDartSdkVersions(sdkVersion, MIN_LSP_HIGHLIGHTING_SDK_VERSION) >= 0;
+  }
+
+  public static boolean isDartSdkVersionSufficientForLspReanalyze(@NotNull String sdkVersion) {
+    return DartSdkUpdateChecker.compareDartSdkVersions(sdkVersion, MIN_LSP_REANALYZE_SDK_VERSION) >= 0;
+  }
+
+  public static boolean isLspHighlightingEnabled(final @NotNull Project project) {
+    if (!DartConfigurable.isExperimentalLspFeaturesEnabled(project)) {
+      return false;
+    }
+    final DartSdk sdk = DartSdk.getDartSdk(project);
+    return sdk != null && isDartSdkVersionSufficientForLspHighlighting(sdk.getVersion());
+  }
+
+  public static boolean isLspHighlightingActive(final @NotNull Project project) {
+    if (!isLspHighlightingEnabled(project)) {
+      return false;
+    }
+    return getInstance(project).isSemanticTokensAdvertised();
+  }
+
+  public boolean isSemanticTokensAdvertised() {
+    return mySemanticTokensAdvertised;
+  }
+
+  public void setSemanticTokensAdvertised(boolean advertised) {
+    if (mySemanticTokensAdvertised != advertised) {
+      mySemanticTokensAdvertised = advertised;
+      analysis_setSubscriptions();
+      ApplicationManager.getApplication().invokeLater(() -> {
+        if (!myProject.isDisposed()) {
+          DaemonCodeAnalyzer.getInstance(myProject).restart("Dart semantic tokens advertisement changed");
+        }
+      }, ModalityState.nonModal(), myDisposedCondition);
+    }
+  }
+
+  public @Nullable SemanticTokensLegend getSemanticTokensLegend() {
+    return mySemanticTokensLegend;
+  }
+
+  @VisibleForTesting
+  public void setSemanticTokensLegend(@Nullable SemanticTokensLegend legend) {
+    mySemanticTokensLegend = legend;
+    if (legend != null) {
+      mySemanticTokensLegendFuture.get().complete(legend);
+    } else {
+      mySemanticTokensLegendFuture.set(new CompletableFuture<>());
+      setSemanticTokensAdvertised(false);
+    }
+  }
+
+  public @NotNull CompletableFuture<SemanticTokensLegend> getSemanticTokensLegendFuture() {
+    return mySemanticTokensLegendFuture.get();
+  }
+
+  public static boolean isDartSdkVersionSufficientForLspCodeActions(@NotNull String sdkVersion) {
+    return DartSdkUpdateChecker.compareDartSdkVersions(sdkVersion, MIN_LSP_CODE_ACTIONS_SDK_VERSION) >= 0;
+  }
+
+  public static boolean isLspCodeActionsEnabled(final @NotNull Project project) {
+    if (!DartConfigurable.isExperimentalLspFeaturesEnabled(project)) {
+      return false;
+    }
+    final DartSdk sdk = DartSdk.getDartSdk(project);
+    return sdk != null && isDartSdkVersionSufficientForLspCodeActions(sdk.getVersion());
   }
 
   public boolean shouldUseCompletion2() {
@@ -814,6 +1121,7 @@ public final class DartAnalysisServerService implements Disposable {
         updateCurrentFile();
 
         if (isLocalAnalyzableFile(file)) {
+          myServerData.onFileOpened(file);
           updateVisibleFiles();
         }
       }
@@ -822,7 +1130,13 @@ public final class DartAnalysisServerService implements Disposable {
       public void selectionChanged(@NotNull FileEditorManagerEvent event) {
         updateCurrentFile();
 
-        if (isLocalAnalyzableFile(event.getOldFile()) || isLocalAnalyzableFile(event.getNewFile())) {
+        final VirtualFile newFile = event.getNewFile();
+        final boolean isNewFileAnalyzable = isLocalAnalyzableFile(newFile);
+
+        if (isLocalAnalyzableFile(event.getOldFile()) || isNewFileAnalyzable) {
+          if (isNewFileAnalyzable) {
+            myServerData.onFileOpened(newFile);
+          }
           updateVisibleFiles();
         }
       }
@@ -849,10 +1163,9 @@ public final class DartAnalysisServerService implements Disposable {
       public void beforeDocumentChange(@NotNull DocumentEvent e) {
         if (myServer == null) return;
 
-        myServerData.onDocumentChanged(e);
-
         final VirtualFile file = FileDocumentManager.getInstance().getFile(e.getDocument());
         if (isLocalAnalyzableFile(file)) {
+          myServerData.onDocumentChanged(e);
           for (VirtualFile fileInEditor : FileEditorManager.getInstance(myProject).getOpenFiles()) {
             if (fileInEditor.equals(file)) {
               synchronized (myLock) {
@@ -861,10 +1174,9 @@ public final class DartAnalysisServerService implements Disposable {
               break;
             }
           }
+          myUpdateFilesAlarm.cancelAllRequests();
+          myUpdateFilesAlarm.addRequest(DartAnalysisServerService.this::updateFilesContent, UPDATE_FILES_TIMEOUT);
         }
-
-        myUpdateFilesAlarm.cancelAllRequests();
-        myUpdateFilesAlarm.addRequest(DartAnalysisServerService.this::updateFilesContent, UPDATE_FILES_TIMEOUT);
       }
     };
 
@@ -1087,6 +1399,9 @@ public final class DartAnalysisServerService implements Disposable {
         myServerData.onFilesContentUpdated();
       });
     }
+    else {
+      myServerData.onFilesContentUpdated();
+    }
   }
 
   public void ensureAnalysisRootsUpToDate() {
@@ -1110,144 +1425,85 @@ public final class DartAnalysisServerService implements Disposable {
     return true;
   }
 
-  private void onErrorsUpdated(@NotNull DartLocalFileInfo localFileInfo,
-                               @NotNull List<? extends AnalysisError> errors,
-                               boolean hasSevereProblems,
-                               int errorsHash) {
-    String filePath = localFileInfo.getFilePath();
-    updateFilesWithErrorsSet(filePath, hasSevereProblems, errorsHash);
-    DartProblemsView.getInstance(myProject).updateErrorsForFile(filePath, errors);
+  public void onLspDiagnosticsUpdated(@NotNull String filePathOrUri, @NotNull List<AnalysisError> errors) {
+    // Delegates to shared processComputedErrors logic so that LSP publishDiagnostics notifications
+    // behave 100% identically to legacy DAS computedErrors notifications (TODO filtering, error state deduplication,
+    // active editor highlighting updates, Project View decorators, and Dart Analysis tool window population).
+    processComputedErrors(filePathOrUri, errors, false);
   }
 
-  private void updateFilesWithErrorsSet(final @NotNull String filePath, final boolean hasSevereProblems, final int errorsHash) {
-    synchronized (myFilePathsWithErrors) {
+  private void processComputedErrors(@NotNull String filePathOrUri,
+                                     @NotNull List<AnalysisError> errors,
+                                     boolean updateProgressIndicator) {
+    DartFileInfo fileInfo = DartFileInfoKt.getDartFileInfo(myProject, filePathOrUri);
+
+    if (updateProgressIndicator) {
+      final ProgressIndicator indicator = myProgressIndicator;
+      if (indicator != null && fileInfo instanceof DartLocalFileInfo localFileInfo) {
+        String fileName = PathUtil.getFileName(localFileInfo.getFilePath());
+        indicator.setText(DartBundle.message("dart.analysis.progress.with.file", fileName));
+      }
+    }
+
+    final List<AnalysisError> errorsWithoutTodo = errors.isEmpty() ? Collections.emptyList() : new ArrayList<>(errors.size());
+
+    for (AnalysisError error : errors) {
+      if (!AnalysisErrorType.TODO.equals(error.getType())) {
+        errorsWithoutTodo.add(error);
+      }
+    }
+
+    int newHash = errorsWithoutTodo.isEmpty() ? 0 : ensureNotZero(errorsWithoutTodo.hashCode());
+
+    if (fileInfo instanceof DartLocalFileInfo localFileInfo) {
+      int oldHash;
+      synchronized (myFilePathToErrorsHash) {
+        // Object2IntMap returns 0 if there's no such entry, it's equivalent to empty error set for this file
+        oldHash = myFilePathToErrorsHash.getInt(localFileInfo.getFilePath());
+      }
+
+      // do nothing if errors are the same as were already handled previously
+      if (oldHash == newHash && myServerData.isErrorInfoUpToDate(localFileInfo)) return;
+    }
+
+    boolean restartHighlighting =
+      fileInfo instanceof DartLocalFileInfo localFileInfo && myVisibleFileUris.contains(getLocalFileUri(localFileInfo.getFilePath()))
+      ||
+      fileInfo instanceof DartNotLocalFileInfo notLocalFileInfo && myVisibleFileUris.contains(notLocalFileInfo.getFileUri());
+
+    if (myServerData.computedErrors(fileInfo, errorsWithoutTodo, restartHighlighting)) {
+      if (fileInfo instanceof DartLocalFileInfo localFileInfo) {
+        onErrorsUpdated(localFileInfo, errorsWithoutTodo, newHash);
+      }
+    }
+  }
+
+  private void onErrorsUpdated(@NotNull DartLocalFileInfo localFileInfo,
+                               @NotNull List<? extends AnalysisError> errors,
+                               int errorsHash) {
+    String filePath = localFileInfo.getFilePath();
+    synchronized (myFilePathToErrorsHash) {
       if (errorsHash == 0) {
-        // no errors
         myFilePathToErrorsHash.removeInt(filePath);
       }
       else {
         myFilePathToErrorsHash.put(filePath, errorsHash);
       }
-
-      if (hasSevereProblems) {
-        if (myFilePathsWithErrors.add(filePath)) {
-          String parentPath = PathUtil.getParentPath(filePath);
-          while (!parentPath.isEmpty()) {
-            final int count = myFolderPathsWithErrors.getInt(parentPath); // returns zero if there were no path in the map
-            myFolderPathsWithErrors.put(parentPath, count + 1);
-            parentPath = PathUtil.getParentPath(parentPath);
-          }
-        }
-      }
-      else {
-        if (myFilePathsWithErrors.remove(filePath)) {
-          String parentPath = PathUtil.getParentPath(filePath);
-          while (!parentPath.isEmpty()) {
-            final int count = myFolderPathsWithErrors.removeInt(parentPath); // returns zero if there was no path in the map
-            if (count > 1) {
-              myFolderPathsWithErrors.put(parentPath, count - 1);
-            }
-            parentPath = PathUtil.getParentPath(parentPath);
-          }
-        }
-      }
     }
+    DartProblemsView.getInstance(myProject).updateErrorsForFile(filePath, errors);
   }
 
   private void clearAllErrors() {
-    synchronized (myFilePathsWithErrors) {
-      myFilePathsWithErrors.clear();
-      myFilePathToErrorsHash.clear();
-      myFolderPathsWithErrors.clear();
-    }
-
+    clearCachedErrorHashes();
     if (myInitializationOnServerStartupDone) {
       DartProblemsView.getInstance(myProject).clearAll();
     }
   }
 
-  public @NotNull List<HoverInformation> analysis_getHover(final @NotNull VirtualFile file, final int _offset) {
-    final AnalysisServer server = myServer;
-    if (server == null) {
-      return HoverInformation.EMPTY_LIST;
+  public void clearCachedErrorHashes() {
+    synchronized (myFilePathToErrorsHash) {
+      myFilePathToErrorsHash.clear();
     }
-
-    final String fileUri = getFileUri(file);
-    final List<HoverInformation> result = new ArrayList<>();
-
-    final CountDownLatch latch = new CountDownLatch(1);
-    final int offset = getOriginalOffset(file, _offset);
-    server.analysis_getHover(fileUri, offset, new GetHoverConsumer() {
-      @Override
-      public void computedHovers(HoverInformation[] hovers) {
-        Collections.addAll(result, hovers);
-        latch.countDown();
-      }
-
-      @Override
-      public void onError(RequestError error) {
-        logError("analysis_getHover()", fileUri, error);
-        latch.countDown();
-      }
-    });
-
-    awaitForLatchCheckingCanceled(server, latch, GET_HOVER_TIMEOUT);
-
-    if (latch.getCount() > 0) {
-      logTookTooLongMessage("analysis_getHover", GET_HOVER_TIMEOUT, fileUri);
-    }
-    return result;
-  }
-
-  public @Nullable List<DartServerData.DartNavigationRegion> analysis_getNavigation(final @NotNull VirtualFile file,
-                                                                                    final int _offset,
-                                                                                    final int length) {
-    final AnalysisServer server = myServer;
-    if (server == null) {
-      return null;
-    }
-
-    final String fileUri = getFileUri(file);
-    final Ref<List<DartServerData.DartNavigationRegion>> resultRef = Ref.create();
-
-    final CountDownLatch latch = new CountDownLatch(1);
-    LOG.debug("analysis_getNavigation(" + fileUri + ")");
-
-    final int offset = getOriginalOffset(file, _offset);
-    server.analysis_getNavigation(fileUri, offset, length, new GetNavigationConsumer() {
-      @Override
-      public void computedNavigation(final List<NavigationRegion> regions) {
-        final List<DartServerData.DartNavigationRegion> dartRegions = new ArrayList<>(regions.size());
-        for (NavigationRegion region : regions) {
-          if (region.getLength() > 0) {
-            dartRegions.add(DartServerData.createDartNavigationRegion(DartAnalysisServerService.this, file, region));
-          }
-        }
-
-        resultRef.set(dartRegions);
-        latch.countDown();
-      }
-
-      @Override
-      public void onError(final RequestError error) {
-        if (RequestErrorCode.GET_NAVIGATION_INVALID_FILE.equals(error.getCode())) {
-          LOG.info(getShortErrorMessage("analysis_getNavigation()", fileUri, error));
-        }
-        else {
-          logError("analysis_getNavigation()", fileUri, error);
-        }
-
-        latch.countDown();
-      }
-    });
-
-    awaitForLatchCheckingCanceled(server, latch, GET_NAVIGATION_TIMEOUT);
-
-    if (latch.getCount() > 0) {
-      logTookTooLongMessage("analysis_getNavigation", GET_NAVIGATION_TIMEOUT, fileUri);
-    }
-
-    return resultRef.get();
   }
 
   public @NotNull List<SourceChange> edit_getAssists(final @NotNull VirtualFile file, final int _offset, final int _length) {
@@ -1984,7 +2240,6 @@ public final class DartAnalysisServerService implements Disposable {
     }
 
     server.analysis_reanalyze();
-
     ApplicationManager.getApplication().invokeLater(this::clearAllErrors, ModalityState.nonModal(), myDisposedCondition);
   }
 
@@ -2000,17 +2255,28 @@ public final class DartAnalysisServerService implements Disposable {
     }
   }
 
+  public void updateSubscriptions() {
+    synchronized (myLock) {
+      analysis_setSubscriptions();
+    }
+  }
+
   private void analysis_setSubscriptions() {
     synchronized (myLock) {
       if (myServer == null) return;
 
       final Map<String, List<String>> subscriptions = new HashMap<>();
-      subscriptions.put(AnalysisService.HIGHLIGHTS, myVisibleFileUris);
-      subscriptions.put(AnalysisService.NAVIGATION, myVisibleFileUris);
+      if (!isLspHighlightingActive(myProject)) {
+        subscriptions.put(AnalysisService.HIGHLIGHTS, myVisibleFileUris);
+      }
+      if (isLegacyNavigationNeeded(myProject)) {
+        subscriptions.put(AnalysisService.NAVIGATION, myVisibleFileUris);
+      }
       subscriptions.put(AnalysisService.OVERRIDES, myVisibleFileUris);
       subscriptions.put(AnalysisService.OUTLINE, myVisibleFileUris);
       subscriptions.put(AnalysisService.IMPLEMENTED, myVisibleFileUris);
       subscriptions.put(AnalysisService.CLOSING_LABELS, myVisibleFileUris);
+
 
       if (LOG.isDebugEnabled()) {
         LOG.debug("analysis_setSubscriptions, subscriptions:\n" + subscriptions);
@@ -2018,154 +2284,6 @@ public final class DartAnalysisServerService implements Disposable {
 
       myServer.analysis_setSubscriptions(subscriptions);
     }
-  }
-
-  public @Nullable String execution_createContext(@NotNull String filePath) {
-    final AnalysisServer server = myServer;
-    if (server == null) {
-      String message = "Dart Analysis Server is not available.";
-      LOG.warn(message);
-      return null;
-    }
-
-    final String fileUri = getLocalFileUri(filePath);
-    final Ref<String> resultRef = new Ref<>();
-    final CountDownLatch latch = new CountDownLatch(1);
-    server.execution_createContext(fileUri, new CreateContextConsumer() {
-      @Override
-      public void computedExecutionContext(final String contextId) {
-        resultRef.set(contextId);
-        latch.countDown();
-      }
-
-      @Override
-      public void onError(final RequestError error) {
-        logError("execution_createContext()", fileUri, error);
-        String message = getShortErrorMessage("execution_createContext()", fileUri, error);
-        latch.countDown();
-      }
-    });
-
-    awaitForLatchCheckingCanceled(server, latch, EXECUTION_CREATE_CONTEXT_TIMEOUT);
-
-    if (latch.getCount() > 0) {
-      logTookTooLongMessage("execution_createContext", EXECUTION_CREATE_CONTEXT_TIMEOUT, fileUri);
-    }
-    return resultRef.get();
-  }
-
-  public void execution_deleteContext(final @NotNull String contextId) {
-    final AnalysisServer server = myServer;
-    if (server != null) {
-      server.execution_deleteContext(contextId);
-    }
-  }
-
-  public @Nullable Pair<List<CompletionSuggestion>, List<RuntimeCompletionExpression>> execution_getSuggestions(@NotNull String code,
-                                                                                                                int offset,
-                                                                                                                @NotNull VirtualFile contextFile,
-                                                                                                                int contextOffset,
-                                                                                                                @NotNull List<RuntimeCompletionVariable> variables,
-                                                                                                                @NotNull List<RuntimeCompletionExpression> expressions) {
-    final AnalysisServer server = myServer;
-    if (server == null) {
-      return new Pair<>(new SmartList<>(), new SmartList<>());
-    }
-
-    final String contextFileUri = getFileUri(contextFile);
-    final CountDownLatch latch = new CountDownLatch(1);
-    final Ref<Pair<List<CompletionSuggestion>, List<RuntimeCompletionExpression>>> refResult = Ref.create();
-    server.execution_getSuggestions(
-      code, offset,
-      contextFileUri, contextOffset,
-      variables, expressions,
-      new GetRuntimeCompletionConsumer() {
-        @Override
-        public void computedResult(List<CompletionSuggestion> suggestions, List<RuntimeCompletionExpression> expressions) {
-          refResult.set(new Pair<>(suggestions, expressions));
-          latch.countDown();
-        }
-
-        @Override
-        public void onError(RequestError error) {
-          latch.countDown();
-          if (!RequestErrorCode.UNKNOWN_REQUEST.equals(error.getCode())) {
-            logError("execution_getSuggestions()", contextFileUri, error);
-          }
-        }
-      });
-
-    awaitForLatchCheckingCanceled(server, latch, GET_SUGGESTIONS_TIMEOUT);
-
-    if (latch.getCount() > 0) {
-      logTookTooLongMessage("execution_getSuggestions", GET_SUGGESTIONS_TIMEOUT, contextFileUri);
-    }
-    return refResult.get();
-  }
-
-  public @Nullable String execution_mapUri(@NotNull String _id, @NotNull VirtualFile _file) {
-    return execution_mapUri(_id, getFileUri(_file), null);
-  }
-
-  public @Nullable String execution_mapUri(@NotNull String _id, @NotNull String _executionContextUri) {
-    return execution_mapUri(_id, null, _executionContextUri);
-  }
-
-  /**
-   * @deprecated use {@link #execution_mapUri(String, VirtualFile)} or {@link #execution_mapUri(String, String)}
-   */
-  @Deprecated
-  public @Nullable String execution_mapUri(@NotNull String _id, @Nullable String _filePathOrUri, @Nullable String _executionContextUri) {
-    final AnalysisServer server = myServer;
-    if (server == null) {
-      return null;
-    }
-
-    // From the Dart Analysis Server Spec:
-    // Exactly one of the file and uri fields must be provided. If both fields are provided, then an error of type INVALID_PARAMETER will
-    // be generated. Similarly, if neither field is provided, then an error of type INVALID_PARAMETER will be generated.
-    if ((_filePathOrUri == null && _executionContextUri == null) || (_filePathOrUri != null && _executionContextUri != null)) {
-      LOG.error("execution_mapUri - one of _filePathOrUri and _executionContextUri must be non-null.");
-      return null;
-    }
-
-    if (_filePathOrUri != null && !_filePathOrUri.contains("://")) {
-      _filePathOrUri = FileUtil.toSystemDependentName(_filePathOrUri);
-    }
-
-    final Ref<String> resultRef = new Ref<>();
-
-    final CountDownLatch latch = new CountDownLatch(1);
-    server.execution_mapUri(_id, _filePathOrUri, _executionContextUri, new MapUriConsumer() {
-      @Override
-      public void computedFileOrUri(final String file, final String uri) {
-        if (uri != null) {
-          resultRef.set(uri);
-        }
-        else {
-          resultRef.set(file);
-        }
-        latch.countDown();
-      }
-
-      @Override
-      public void onError(final RequestError error) {
-        latch.countDown();
-      }
-    });
-
-    awaitForLatchCheckingCanceled(server, latch, EXECUTION_MAP_URI_TIMEOUT);
-
-    if (latch.getCount() > 0) {
-      logTookTooLongMessage("execution_mapUri", EXECUTION_MAP_URI_TIMEOUT, _filePathOrUri != null ? _filePathOrUri : _executionContextUri);
-      return null;
-    }
-
-    if (_executionContextUri != null && !resultRef.isNull()) {
-      return FileUtil.toSystemIndependentName(resultRef.get());
-    }
-
-    return resultRef.get();
   }
 
   // LSP over Legacy Dart Analysis Server protocols
@@ -2280,17 +2398,12 @@ public final class DartAnalysisServerService implements Disposable {
       final RemoteAnalysisServerImpl startedServer = new DartAnalysisServerImpl(myProject, myServerSocket);
 
       try {
-        startedServer.start();
-        server_setSubscriptions(startedServer);
-
-        if (!myInitializationOnServerStartupDone) {
-          myInitializationOnServerStartupDone = true;
-
-          registerFileEditorManagerListener();
-          registerDocumentListener();
-          setDasLogger();
-        }
-
+        // Register the listeners before start(): start() launches the process and the reader thread, and notifications that
+        // arrive before a listener is added are dropped. Losing server.connected leaves myServerVersion empty for the
+        // server's lifetime, so DartServerCompletionContributor falls back to the removed completion.getSuggestions request
+        // and every completion comes back empty (UNKNOWN_REQUEST). See
+        // https://github.com/flutter/dart-intellij-third-party/issues/857.
+        myHaveShownInitialProgress = false;
         startedServer.addAnalysisServerListener(myAnalysisServerListener);
         for (AnalysisServerListener listener : myAdditionalServerListeners) {
           startedServer.addAnalysisServerListener(listener);
@@ -2302,7 +2415,17 @@ public final class DartAnalysisServerService implements Disposable {
           startedServer.addResponseListener(listener);
         }
 
-        myHaveShownInitialProgress = false;
+        startedServer.start();
+        server_setSubscriptions(startedServer);
+
+        if (!myInitializationOnServerStartupDone) {
+          myInitializationOnServerStartupDone = true;
+
+          registerFileEditorManagerListener();
+          registerDocumentListener();
+          setDasLogger();
+        }
+
         startedServer.addStatusListener(isAlive -> {
           if (!isAlive) {
             synchronized (myLock) {
@@ -2325,13 +2448,8 @@ public final class DartAnalysisServerService implements Disposable {
 
         mySdkVersion = sdk.getVersion();
 
-        boolean supportsUris = isDartSdkVersionSufficientForFileUri(mySdkVersion);
-        boolean supportsWorkspaceApplyEdits = isDartSdkVersionSufficientForWorkspaceApplyEdits(mySdkVersion);
-        startedServer.server_setClientCapabilities(List.of("openUrlRequest", "showMessageRequest"),
-                                                   supportsUris,
-                                                   supportsWorkspaceApplyEdits);
-
         myServer = startedServer;
+        updateClientCapabilities();
 
         // Clear any dart view notifications.
         ApplicationManager.getApplication().invokeLater(
@@ -2346,14 +2464,9 @@ public final class DartAnalysisServerService implements Disposable {
         // This must be done after myServer is set, and should be done each time the server starts.
         registerPostfixCompletionTemplates();
 
-        myDtdUri = null;
-        DartToolingDaemonService dtdService = myProject.getServiceIfCreated(DartToolingDaemonService.class);
-        String dtdUri = dtdService != null ? dtdService.getUri() : null;
-        if (dtdUri != null) {
-          connectToDtd(dtdUri);
-        }
-
-        // Start the LSP Bridge Server unless in unit test mode
+        // Start the LSP Bridge Server unless in unit test mode.
+        // Once initialized, DartLspServerDescriptor.lspServerListener connects the server to DTD
+        // via dart/connectToDtd if DartToolingDaemonService is already running.
         if (!ApplicationManager.getApplication().isUnitTestMode()) {
           myProject.getService(DartBridgeLspServerManager.class).startBridgeServer();
         }
@@ -2447,6 +2560,14 @@ public final class DartAnalysisServerService implements Disposable {
       mySdkHome = null;
       mySdkVersion = "";
       myServerVersion = "";
+      mySemanticTokensLegend = null;
+      mySemanticTokensLegendFuture.set(new CompletableFuture<>());
+      setSemanticTokensAdvertised(false);
+      // The next server starts out knowing nothing about the settings of this client.
+      DartLspConfigurationSync configurationSync = myProject.getServiceIfCreated(DartLspConfigurationSync.class);
+      if (configurationSync != null) {
+        configurationSync.serverStopped();
+      }
       myFilePathWithOverlaidContentToTimestamp.clear();
       myVisibleFileUris.clear();
       myChangedDocuments.clear();
@@ -2459,18 +2580,17 @@ public final class DartAnalysisServerService implements Disposable {
     }
   }
 
-  public void connectToDtd(@NotNull String uri) {
-    AnalysisServer server = myServer;
-    if (server == null) {
-      return;
-    }
-
-    boolean supportsWorkspaceApplyEdits = isDartSdkVersionSufficientForWorkspaceApplyEdits(mySdkVersion);
-    // Connection to DTD is used for server-initiated edits (workspace.applyEdits)
-    if (supportsWorkspaceApplyEdits && !uri.equals(myDtdUri)) {
-      myDtdUri = uri;
-      server.lsp_connectToDtd(uri);
-    }
+  /**
+   * Stops the analysis server and waits (bounded) for its process to exit, so that
+   * shutdown-time side effects such as flushing analytics have happened on return.
+   * <p>
+   * Blocks the calling thread for up to {@code SEND_REQUEST_TIMEOUT}, plus the time
+   * {@code StdioServerSocket.stop()} needs to force the process down if it doesn't exit.
+   */
+  @TestOnly
+  public void stopServer_TESTS_ONLY() {
+    assert ApplicationManager.getApplication().isUnitTestMode();
+    stopServer();
   }
 
   public void waitForAnalysisToComplete_TESTS_ONLY(final @NotNull VirtualFile file) {
@@ -2516,15 +2636,7 @@ public final class DartAnalysisServerService implements Disposable {
   }
 
   public boolean isFileWithErrors(final @NotNull VirtualFile file) {
-    synchronized (myFilePathsWithErrors) {
-      return file.isDirectory() ? myFolderPathsWithErrors.getInt(file.getPath()) > 0 : myFilePathsWithErrors.contains(file.getPath());
-    }
-  }
-
-  public int getFilePathsWithErrorsHash() {
-    synchronized (myFilePathsWithErrors) {
-      return myFilePathsWithErrors.hashCode();
-    }
+    return DartProblemsView.getInstance(myProject).isFileWithErrors(file);
   }
 
   private void logError(final @NonNls @NotNull String methodName, final @Nullable String filePath, final @NotNull RequestError error) {
@@ -2696,6 +2808,111 @@ public final class DartAnalysisServerService implements Disposable {
     }
   }
 
+  public void updateClientCapabilities() {
+    DartBridgeLspServerManager bridgeManager = myProject.getServiceIfCreated(DartBridgeLspServerManager.class);
+    updateClientCapabilities(bridgeManager != null && bridgeManager.isClientConnected());
+  }
+
+  public void updateClientCapabilities(boolean supportsLspConfiguration) {
+    final RemoteAnalysisServerImpl server = myServer;
+    if (server != null) {
+      boolean supportsUris = isDartSdkVersionSufficientForFileUri(mySdkVersion);
+      boolean supportsLspDiagnostics = isLspPublishDiagnosticsEnabled(myProject);
+      boolean supportsLspClosingLabels = isLspClosingLabelsEnabled(myProject);
+      boolean supportsLspCodeActions = isLspCodeActionsEnabled(myProject);
+      server.server_setClientCapabilities(
+        List.of("openUrlRequest", "showMessageRequest"),
+        supportsUris,
+        buildLspCapabilities(mySdkVersion, supportsLspDiagnostics, supportsLspClosingLabels, supportsLspCodeActions,
+                             supportsLspConfiguration),
+        new JsonConsumer() {
+          @Override
+          public void onResponse(JsonObject resultObject, RequestError requestError) {
+            handleClientCapabilitiesResponse(resultObject, requestError);
+          }
+        }
+      );
+    }
+  }
+
+  @VisibleForTesting
+  public void handleClientCapabilitiesResponse(@Nullable JsonObject resultObject, @Nullable RequestError requestError) {
+    if (requestError != null || resultObject == null) {
+      mySemanticTokensLegendFuture.get().complete(null);
+      return;
+    }
+    try {
+      if (resultObject.has("lspCapabilities")) {
+        JsonElement lspCapsElem = resultObject.get("lspCapabilities");
+        if (lspCapsElem != null && lspCapsElem.isJsonObject()) {
+          JsonObject lspCaps = lspCapsElem.getAsJsonObject();
+          if (lspCaps.has("semanticTokensProvider")) {
+            JsonElement providerElem = lspCaps.get("semanticTokensProvider");
+            if (providerElem != null && providerElem.isJsonObject()) {
+              JsonObject provider = providerElem.getAsJsonObject();
+              if (provider.has("legend")) {
+                JsonElement legendElem = provider.get("legend");
+                if (legendElem != null && legendElem.isJsonObject()) {
+                  JsonObject legendObj = legendElem.getAsJsonObject();
+                  List<String> types = new ArrayList<>();
+                  if (legendObj.has("tokenTypes")) {
+                    JsonElement typesElem = legendObj.get("tokenTypes");
+                    if (typesElem != null && typesElem.isJsonArray()) {
+                      for (JsonElement e : typesElem.getAsJsonArray()) {
+                        types.add(e.getAsString());
+                      }
+                    }
+                  }
+                  List<String> modifiers = new ArrayList<>();
+                  if (legendObj.has("tokenModifiers")) {
+                    JsonElement modsElem = legendObj.get("tokenModifiers");
+                    if (modsElem != null && modsElem.isJsonArray()) {
+                      for (JsonElement e : modsElem.getAsJsonArray()) {
+                        modifiers.add(e.getAsString());
+                      }
+                    }
+                  }
+                  if (!types.isEmpty()) {
+                    SemanticTokensLegend legend = new SemanticTokensLegend(types, modifiers);
+                    mySemanticTokensLegend = legend;
+                    mySemanticTokensLegendFuture.get().complete(legend);
+                    return;
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+    catch (Exception ex) {
+      LOG.warn("Failed to parse semantic tokens legend from DAS", ex);
+    }
+    mySemanticTokensLegendFuture.get().complete(null);
+  }
+
+  public void sendResponse(JsonObject response) {
+    final RemoteAnalysisServerImpl server = myServer;
+    if (server != null) {
+      server.sendResponseToServer(response);
+    }
+  }
+
+  /**
+   * Send a notification, i.e. a message that the server never answers.
+   *
+   * @return whether there was a running server to send it to; a notification has no response, so a
+   * caller that tracks what the server knows has no other way of noticing that it never went out
+   */
+  public boolean sendNotification(JsonObject notification) {
+    final RemoteAnalysisServerImpl server = myServer;
+    if (server == null) {
+      return false;
+    }
+    server.sendNotificationToServer(notification);
+    return true;
+  }
+
   /**
    * Send the request and associate it with the passed {@link com.google.dart.server.Consumer}.
    */
@@ -2708,9 +2925,22 @@ public final class DartAnalysisServerService implements Disposable {
   }
 
   @VisibleForTesting
-
   public void setServer(@Nullable RemoteAnalysisServerImpl server) {
-    myServer = server;
+    synchronized (myLock) {
+      if (myServer != null) {
+        myServer.removeAnalysisServerListener(myAnalysisServerListener);
+      }
+      myServer = server;
+      if (server != null) {
+        server.addAnalysisServerListener(myAnalysisServerListener);
+      }
+      else {
+        mySemanticTokensLegend = null;
+        mySemanticTokensLegendFuture.set(new CompletableFuture<>());
+        setSemanticTokensAdvertised(false);
+        myServerData.clearData();
+      }
+    }
   }
 
   /**
@@ -2770,3 +3000,5 @@ public final class DartAnalysisServerService implements Disposable {
     return uri != null ? uri.toString() : url;
   }
 }
+
+
