@@ -4,10 +4,31 @@
 maintainers' migration planning. **Deliberately no issues filed yet** for the new candidates; rows from tables B–D
 become issues (or not).
 
-**Status update 2026-12-18 (rename only, nothing else re-checked):**
+**Status update 2026-12-18 (GitHub re-checked):**
 
-- **Rename (#407):** PR #765 merged 2026-12-17 (helin24), #407 closed. It uses the platform's `LspRenameHandler`
-  instead of the planned `RenamePsiElementProcessor`. #717 / #718 are still open.
+- **Ours merged:** #719 optimize imports (2026-11-17, #691 closed), #765 rename (2026-12-17, #407 closed). Rename uses
+  the platform's `LspRenameHandler` instead of the planned `RenamePsiElementProcessor`. #716 / #717 / #718 are still
+  open.
+- **Endpoints merged (others):** #640 syntax highlighting (2026-11-02, #401 closed) + #700 fix; #689 formatting
+  (2026-11-17, #634 closed 2026-12-08) + #850 (*Reformat Code with 'dart format'* → Reformat Code) + #918 (IntelliJ line
+  length via `dart.lineLength`, #842); #819 signature help (2026-11-13, #753 closed with #926); #821 Go to Super
+  (2026-11-16); #907 Go to Implementation (2026-12-11, #404 still open: gutter icons follow); #768 Extract Method /
+  Local Variable / Inline → LSP code actions (#684 closed); #838 source actions out of Alt+Enter; #800 structure view
+  selection (#655).
+- **Plumbing merged:** #756 client capabilities / init options / workspace configuration on `DartLspServerDescriptor`;
+  #865 platform `willRenameFiles` handler (backport of IJPL-249183) replaces the custom plumbing; #804 closing labels
+  through `Lsp4jClient`; #925 inlay hint settings separate from the workspace configuration; #806 `dart/connectToDtd`
+  over LSP; #830 server lifecycle actions; #779 / #846 type / call hierarchy out of experimental mode, legacy classes
+  deleted.
+- **Closed without merge:** #711 outline / file structure (draft, 2026-10-14; #402 was already closed 2026-10-01), #703
+  go to usages fix (closed the day #733 for #699 was merged).
+- **Open PRs:** #935 `window/showMessageRequest` + `dart/openUri` (helin24, #657; only takes effect after the full LSP
+  switch; asks JetBrains for IJPL-265166 / IJPL-265167); #886–#889 interactive forms (`command/resolve`) for code
+  actions (jwren, #741; 2–4 are drafts); #923 dead `DartCopyPasteProcessor` (#795); #937 decoupling from
+  `DartAnalysisServerService` (#931).
+- **New issues:** #930 final switchover to the native Dart LSP server (with #932, #933 and the follow-up tracker #941) →
+  the LoL column only matters until then; #732 folding over LSP (evaluation). Still no issues for documentColor,
+  codeLens, documentLink, `workspace/symbol`, selectionRange, inlineValue; #582 is still open.
 
 **Status update 2026-10-07 (GitHub re-checked):**
 
@@ -72,13 +93,18 @@ Sources (all verified on 2026-08-19):
 | Go to Declaration (⌘B)         | `textDocument/definition`                                  | ✅ merged (#398 / PR #539)                                                                                         |
 | Read/write highlighting        | `textDocument/documentHighlight`                           | ✅ merged (PR #552); enabled for all users since PR #693 (2026-09-28)                                              |
 | Go to Type Declaration (⌘⇧B) | `textDocument/typeDefinition` | ✅ merged (PR #615, helin24); fixes #237 + #580 |
-| Inlay hints | `textDocument/inlayHint` | ✅ merged 2026-09-09 (PR #617); SDK gate 3.14.0-139.0.dev. Stage 2 (#622, per-category options) ✅ merged 2026-09-25 (PR #679): `workspace/configuration` (server→client pull) + `workspace/didChangeConfiguration` (client→server, as legacy `lsp.notification`), SDK gate 3.14.0-258.0.dev (dart-lang/sdk@6700ccc4316, sdk#64101) |
-| Code actions | `textDocument/codeAction` + `executeCommand` + `applyEdit` | ✅ merged 2026-09-22 (PR #526, helin24; #520); includes the Organize Imports / Sort Members source actions in Alt+Enter; extract method/variable shortcuts → #684 |
+| Inlay hints | `textDocument/inlayHint` | ✅ merged 2026-09-09 (PR #617); SDK gate 3.14.0-139.0.dev. Stage 2 (#622, per-category options) ✅ merged 2026-09-25 (PR #679): `workspace/configuration` (server→client pull) + `workspace/didChangeConfiguration` (client→server, as legacy `lsp.notification`), SDK gate 3.14.0-258.0.dev (dart-lang/sdk@6700ccc4316, sdk#64101); settings separate from the workspace configuration since PR #925 |
+| Code actions | `textDocument/codeAction` + `executeCommand` + `applyEdit` | ✅ merged 2026-09-22 (PR #526, helin24; #520). Extract Method / Local Variable / Inline go to LSP code actions since PR #768 (#684 closed); source actions are out of Alt+Enter since PR #838. Interactive forms (`command/resolve`) → #741, PRs #886–#889 open |
 | Diagnostics                    | `textDocument/publishDiagnostics`                          | ✅ merged 2026-08-21 (PR #612); #441 still open; issue #292 already closed in 2026-05                              |
 | Client capabilities            | `initialize` rework                                        | ✅ merged 2026-08-20 (PR #614)                                                                                     |
-| Find Usages (`findReferences`) | `textDocument/references` | ✅ merged (PR #623, ranbeuer); fixes #396 |
-| Completion | `textDocument/completion` + `completionItem/resolve` | ✅ merged 2026-10-05 (PR #624, juan-mora-google; #399); SDK gate 3.14.0-226.0.dev |
-| Structure view | `textDocument/documentSymbol` | ✅ merged 2026-10-05 (PR #673, ranbeuer; #633); outline / file structure → PR #711 (draft) |
+| Find Usages (`findReferences`) | `textDocument/references` | ✅ merged (PR #623, ranbeuer); fixes #396; go to usages fix PR #733 (#699) |
+| Completion | `textDocument/completion` + `completionItem/resolve` | ✅ merged 2026-10-05 (PR #624, juan-mora-google; #399); SDK gate 3.14.0-226.0.dev. Tab before closing delimiters: PR #874 (#778), but #940 says it still fails; open: #869, #880 (debugger fields) |
+| Structure view | `textDocument/documentSymbol` | ✅ merged 2026-10-05 (PR #673, ranbeuer; #633); selection fix PR #800 (#655). Outline / file structure: PR #711 closed unmerged |
+| Syntax highlighting | `semanticTokens/full`, `/range` | ✅ merged 2026-11-02 (PR #640, juan-mora-google; #401); fix PR #700 |
+| Formatting | `formatting`, `rangeFormatting`, `onTypeFormatting` | ✅ merged 2026-11-17 (PR #689, danxorzum; #634); PR #850 redirects *Reformat Code with 'dart format'*; PR #918 sends IntelliJ's line length (`dart.lineLength`, #842). Open: #875, #938 |
+| Optimize imports | `codeAction` `source.organizeImports` → `executeCommand` → `applyEdit` | ✅ merged 2026-11-17 (PR #719, ours; #691) |
+| Parameter info | `textDocument/signatureHelp` | ✅ merged 2026-11-13 (PR #819, helin24; #753); PR #926 gates `DartResolver` and navigation |
+| Go to Implementation (⌘⌥B) | `textDocument/implementation` | ✅ merged 2026-12-11 (PR #907, danxorzum) with JetBrains' new LSP support; #404 still open (gutter icons follow) |
 | Rename | `textDocument/prepareRename` + `rename` | ✅ merged 2026-12-17 (PR #765, ours; #407); experimental flag + SDK gate 3.14.0-252.0.dev. Platform `LspRenameHandler`, patched for caret/selection (IJPL-265033) and the input dialog (IJPL-265035); modal *Rename Anyway* prompt. `renameFilesWithClasses` → #717, `updateImportsOnRename` → #718 |
 
 ## B. Candidates WITHOUT a legacy path → global, no gating (least review friction)
@@ -94,28 +120,29 @@ Sources (all verified on 2026-08-19):
 
 | Feature (customizer)                                             | LSP method(s)                                                | LoL?   | Issue | Legacy in the plugin                            | Notes                                                                                                                                                                                                                                                                  |
 |------------------------------------------------------------------|--------------------------------------------------------------|--------|-------|-------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Formatting (`formatting`, `onTypeFormatting`) | `formatting`, `rangeFormatting`, `onTypeFormatting` | ✅ | #634 | `edit.format` | PR #689 (danxorzum) open. Addresses formatter pain points #35/#152/#153/#309 |
-| Optimize imports (`optimizeImports`) | `codeAction` `source.organizeImports` → `executeCommand` → `applyEdit` | ✅ | #691 | `edit.organizeDirectives` (`DartImportOptimizer`) | **Ours: PR #719 open (2026-10-07).** The vendored `LspImportOptimizer` can't be used (the Dart action only carries a command; client-side `applyEdit` would deadlock a synchronous optimizer) → own `DartLspImportOptimizer`; the edit is caught in the LSP client layer (`createLsp4jClient` wrapper + `DartLspApplyEditCapture`) and applied in the optimizer's write command. Code-actions gate (3.14.0-137.0.dev) |
-| Sort members (`—`) | `codeAction` `source.sortMembers` → `executeCommand` → `applyEdit` | ✅ | #716 | `edit.sortMembers` (`DartSortMembersAction`) | **Ours: filed 2026-10-07**, after #719 (same capture mechanism); Alt+Enter already offers it via #526 |
-| Parameter info (`signatureHelp`)                                 | `textDocument/signatureHelp`                                 | ✅     | —     | `ParameterInfoHandler` (PSI)                    | The ⌘P popup                                                                                                                                                                                                                                                           |
-| Structure view / outline (`documentSymbol`)                      | `textDocument/documentSymbol`                                | ✅     | #402  | `analysis.outline` subscription                 | **Taken:** structure view merged (PR #673), outline / file structure PR #711 (ranbeuer, draft). `dart/textDocument/publishOutline` (notification), by contrast, is LSP-only + `initializationOptions` → not reachable via LoL |
+| ~~Formatting (`formatting`, `onTypeFormatting`)~~ | `formatting`, `rangeFormatting`, `onTypeFormatting` | ✅ | #634 | `edit.format` | **Taken → table A:** merged 2026-11-17 (PR #689). Formatter pain points #35/#152/#153/#309 are still open |
+| ~~Optimize imports (`optimizeImports`)~~ | `codeAction` `source.organizeImports` → `executeCommand` → `applyEdit` | ✅ | #691 | `edit.organizeDirectives` (`DartImportOptimizer`) | **Taken → table A:** merged 2026-11-17 (PR #719). The vendored `LspImportOptimizer` can't be used (the Dart action only carries a command; client-side `applyEdit` would deadlock a synchronous optimizer) → own `DartLspImportOptimizer`; the edit is caught in the LSP client layer (`createLsp4jClient` wrapper + `DartLspApplyEditCapture`) and applied in the optimizer's write command. Code-actions gate (3.14.0-137.0.dev) |
+| Sort members (`—`) | `codeAction` `source.sortMembers` → `executeCommand` → `applyEdit` | ✅ | #716 | `edit.sortMembers` (`DartSortMembersAction`) | **Ours: filed 2026-10-07**, #719 is merged now (same capture mechanism); source actions are out of Alt+Enter since PR #838 |
+| ~~Parameter info (`signatureHelp`)~~ | `textDocument/signatureHelp` | ✅ | #753 | `ParameterInfoHandler` (PSI) | **Taken → table A:** merged 2026-11-13 (PR #819) |
+| Structure view / outline (`documentSymbol`)                      | `textDocument/documentSymbol`                                | ✅     | #402  | `analysis.outline` subscription                 | **Taken:** structure view merged (PR #673). Outline / file structure PR #711 closed unmerged (2026-10-14); #402 was closed 2026-10-01. `dart/textDocument/publishOutline` (notification), by contrast, is LSP-only + `initializationOptions` → not reachable via LoL |
 | Go to Symbol (`workspaceSymbol`)                                 | `workspace/symbol`                                           | ✅     | —     | `search.findTopLevelDeclarations` among others  |                                                                                                                                                                                                                                                                        |
 | ~~Find Usages (`findReferences`)~~                               | `textDocument/references`                                    | ✅     | #396  | `search.findElementReferences`                  | **Taken → table A:** PR #623 (ranbeuer) since 2026-08-21. Our verification: LSP + PSI targets both land in the "Choose target" popup                                                                                                                                   |
-| Call/type hierarchy (`callHierarchy`, `typeHierarchy`) | 6 methods (`prepare…`, `sub/supertypes`, `in/outgoingCalls`) | ✅ | #403 | `search.getTypeHierarchy` (21 files) | ✅ merged (PR #627) |
-| Go to Implementation (⌘⌥B)                                       | `textDocument/implementation`                                | ✅     | #404  | `DefinitionsScopedSearch`                       | **The JB client has NO customizer for this** (only `LspDynamicCapabilities` bookkeeping) → client work needed (patch the vendored code, workflow #452)                                                                                                                 |
+| Call/type hierarchy (`callHierarchy`, `typeHierarchy`) | 6 methods (`prepare…`, `sub/supertypes`, `in/outgoingCalls`) | ✅ | #403 | `search.getTypeHierarchy` (21 files) | ✅ merged (PR #627); out of experimental mode, legacy classes deleted (PR #779 type, PR #846 call) |
+| ~~Go to Implementation (⌘⌥B)~~ | `textDocument/implementation` | ✅ | #404 | `DefinitionsScopedSearch` | **Taken → table A:** merged 2026-12-11 (PR #907) with JetBrains' new LSP support instead of patching the vendored code; #404 still open (gutter icons follow) |
 | ~~Rename (`rename`)~~ | `prepareRename`, `rename` | ✅ | #407 | `edit.getRefactoring` RENAME | **Taken → table A:** merged 2026-12-17 (PR #765) |
 | ~~Completion (`completion`)~~ | `completion`, `completionItem/resolve` | ✅ | #399 | `completion.getSuggestions2` + a lot of ranking | **Taken → table A:** merged 2026-10-05 (PR #624) |
-| Syntax highlighting (`semanticTokens`) | `semanticTokens/full`, `/range` | ✅ | #401 | `analysis.highlights` subscription | PR #640 (juan-mora-google) open; shared with LoL since `90b1c38b10f`; performance-relevant |
+| ~~Syntax highlighting (`semanticTokens`)~~ | `semanticTokens/full`, `/range` | ✅ | #401 | `analysis.highlights` subscription | **Taken → table A:** merged 2026-11-02 (PR #640) |
 | Extend/shrink selection (`selectionRange`) | `textDocument/selectionRange` | ✅ | — | `DartWordSelectionHandler` + PSI (works today) | **Merge** the handlers (the platform collects all `ExtendWordSelectionHandler`s) → gating via `shouldAskServerForSelectionRange`; the win = new syntax the IntelliJ grammar doesn't know yet. Shared with LoL since `3e33bc81443` |
-| Folding (`foldingRange`) | `textDocument/foldingRange` | ✅ | — | `DartFoldingBuilder` (PSI) | Shared with LoL since `3e33bc81443`; would likely settle the folding bugs #96/#150/#151/#161 |
+| Folding (`foldingRange`) | `textDocument/foldingRange` | ✅ | #732 | `DartFoldingBuilder` (PSI) | Shared with LoL since `3e33bc81443`; would likely settle the folding bugs #96/#150/#151/#161. #732 (evaluation) filed, open |
 
 ## D. Custom methods / file operations (no standard customizer)
 
 | Feature                    | Method                                                  | LoL?   | Notes                                                                                                                                        |
 |----------------------------|---------------------------------------------------------|--------|----------------------------------------------------------------------------------------------------------------------------------------------|
-| Go to Super (⌘U)           | `dart/textDocument/super`                               | ✅     | Legacy exists via PSI/DAS; no JB customizer → needs its own action wiring                                                                    |
-| Fix imports on move/rename | `workspace/willRenameFiles` | ✅ | ✅ merged (PR #638, helin24; #635). `dart.updateImportsOnRename` has no effect over LoL (it only controls a registration the legacy server doesn't do); #638 always updates imports. An option for it → #718 |
-| Closing labels | `dart/textDocument/publishClosingLabels` (notification) | ✅ | ✅ merged (PR #663, #400): enabled by the client capability `experimental.closingLabels` in `setClientCapabilities`, SDK gate 3.14.0-219.0.dev |
+| Go to Super (⌘U) | `dart/textDocument/super` | ✅ | ✅ merged 2026-11-16 (PR #821, danxorzum) |
+| Fix imports on move/rename | `workspace/willRenameFiles` | ✅ | ✅ merged (PR #638, helin24; #635). `dart.updateImportsOnRename` has no effect over LoL (it only controls a registration the legacy server doesn't do); #638 always updates imports. An option for it → #718. Since PR #865 (2026-12-09) the platform handler (backport of IJPL-249183) replaces the custom plumbing |
+| Closing labels | `dart/textDocument/publishClosingLabels` (notification) | ✅ | ✅ merged (PR #663, #400): enabled by the client capability `experimental.closingLabels` in `setClientCapabilities`, SDK gate 3.14.0-219.0.dev; routed through `Lsp4jClient` since PR #804 |
+| Message requests | `window/showMessageRequest`, `dart/openUri` | — | PR #935 open (helin24, #657); only sent by the server in full LSP mode, so the bridge keeps the legacy `showMessageRequest` / `openUrlRequest` |
 | Inline values (debugger)   | `textDocument/inlineValue`                              | ✅     | No JB customizer → not usable right now; just noting it                                                                                      |
 
 ## E. No LSP equivalent in the server (SDK work first, or drop)
@@ -128,11 +155,12 @@ Sources (all verified on 2026-08-19):
 ## Suggested order (our proposal)
 
 1. **B without SDK work:** `documentColor`, `dart/textDocument/imports` (#582) — global, no gating, visible benefit.
-2. **C with ✅ LoL that close bugs:** formatting, signatureHelp, documentSymbol, workspaceSymbol.
+2. **C with ✅ LoL that close bugs:** ~~formatting~~ (PR #689), ~~signatureHelp~~ (PR #819), documentSymbol,
+   workspaceSymbol.
 3. ~~**Small SDK sharing CLs as a pipeline**~~ — obsolete since dart-lang/sdk@3e33bc81443 shared all remaining handlers
    (2026-09-21); foldingRange, selectionRange, documentLink only need the plugin side now (SDK gate 3.14.0-252.0.dev).
 4. Big chunks per the maintainers' plan: ~~completion~~ (PR #624), ~~hierarchy~~ (PR #627), ~~find usages~~ (PR #623),
-   implementation (client work!).
+   ~~implementation~~ (PR #907).
 
 ## Questions for Helin (in addition to Q0–Q13 in our internal OPEN-QUESTIONS-maintainers.md)
 
@@ -140,8 +168,9 @@ Sources (all verified on 2026-08-19):
   colliding?
 - Should features without an `[lsp]` issue (documentColor, folding, formatting, selectionRange, …) get their own issues?
   Filed by us or by you?
-- Are SDK sharing CLs (pattern `7c18d1fa0e5`) welcome, or is the plan to move to the real LSP server mid-term (in which
-  case sharing CLs only pay off for short-term work)?
+- ~~Are SDK sharing CLs (pattern `7c18d1fa0e5`) welcome, or is the plan to move to the real LSP server mid-term?~~ —
+  obsolete: all handlers are shared since dart-lang/sdk@3e33bc81443, and the switch to the native server is filed as
+  #930.
 - ~~`initializationOptions`/`dart.*` config over LoL (Q13)~~ — resolved: closing labels via a client capability (#663),
   `dart.*` config via `workspace/configuration` (#679, SDK 3.14.0-258.0.dev).
 - Postfix/complete statement: file an SDK feature request, or drop them with the LSP switch?
